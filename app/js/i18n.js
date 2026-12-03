@@ -31,6 +31,7 @@ export const STRINGS = {
     'range.custom.invalid': 'Please pick a start and an end date.',
 
     'section.pages': 'Pages',
+    'section.events': 'Events',
     'section.toprefs': 'Referrers',
     'section.locations': 'Locations',
     'section.browsers': 'Browsers',
@@ -78,6 +79,8 @@ export const STRINGS = {
     'dash.visitorsIn': 'Visitors · {range}',
     'dash.previous': '{count} in the previous period ({prev})',
     'dash.events': 'including {count} events',
+    'dash.countEvents': 'Count {count} events as visitors',
+    'dash.paths': '{count} paths',
     'dash.chart': 'Visitors over time',
     'dash.updated': 'Updated {time}',
     'dash.noData': 'No data for this period yet.',
@@ -96,6 +99,8 @@ export const STRINGS = {
       'This lists every site in the same GoatCounter account. Sites with their own login are separate accounts and need their own token.',
 
     'detail.pageKicker': 'Page · Referrers',
+    'detail.groupKicker': 'Pages',
+    'detail.eventsKicker': 'Events',
     'detail.empty': 'No further details.',
 
     'settings.title': 'Settings',
@@ -137,6 +142,7 @@ export const STRINGS = {
     'range.custom.invalid': 'Bitte wähle ein Start- und ein Enddatum.',
 
     'section.pages': 'Seiten',
+    'section.events': 'Events',
     'section.toprefs': 'Herkunft',
     'section.locations': 'Länder',
     'section.browsers': 'Browser',
@@ -184,6 +190,8 @@ export const STRINGS = {
     'dash.visitorsIn': 'Besucher · {range}',
     'dash.previous': '{count} im Zeitraum davor ({prev})',
     'dash.events': 'davon {count} Events',
+    'dash.countEvents': '{count} Events als Besucher zählen',
+    'dash.paths': '{count} Pfade',
     'dash.chart': 'Verlauf der Besucher',
     'dash.updated': 'Stand {time} Uhr',
     'dash.noData': 'Noch keine Daten in diesem Zeitraum.',
@@ -202,6 +210,8 @@ export const STRINGS = {
       'Hier stehen alle Seiten, die im selben GoatCounter-Konto angelegt sind. Seiten mit eigenem Login sind eigene Konten und brauchen einen eigenen Token.',
 
     'detail.pageKicker': 'Seite · Herkunft der Besucher',
+    'detail.groupKicker': 'Seiten',
+    'detail.eventsKicker': 'Events',
     'detail.empty': 'Keine weiteren Details vorhanden.',
 
     'settings.title': 'Einstellungen',
@@ -223,15 +233,25 @@ export const STRINGS = {
 };
 
 // GoatCounter reports screen sizes as English descriptions; translate the known ones.
+// GoatCounter sends screen sizes as an id ("phone") with an empty name; older versions
+// sent the English name. Both are understood.
 const SIZE_NAMES = {
+  en: {
+    phone: 'Phones',
+    largephone: 'Large phones, small tablets',
+    tablet: 'Tablets and small laptops',
+    desktop: 'Computer monitors',
+    desktophd: 'Computer monitors larger than HD',
+  },
   de: {
-    Phones: 'Smartphones',
-    'Large phones, small tablets': 'Große Phones, kleine Tablets',
-    'Tablets and small laptops': 'Tablets & kleine Laptops',
-    'Computer monitors': 'Monitore',
-    'Computer monitors larger than HD': 'Monitore größer als HD',
+    phone: 'Smartphones',
+    largephone: 'Große Phones, kleine Tablets',
+    tablet: 'Tablets & kleine Laptops',
+    desktop: 'Monitore',
+    desktophd: 'Monitore größer als HD',
   },
 };
+const SIZE_IDS = Object.fromEntries(Object.entries(SIZE_NAMES.en).map(([id, name]) => [name, id]));
 
 /** Pick a supported language: explicit choice → ?lang= → browser languages → English. */
 export function detectLanguage(saved, query, preferred = []) {
@@ -281,4 +301,6 @@ export function t(key, vars = {}) {
   return template.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
 }
 
-export const sizeName = (raw) => SIZE_NAMES[lang]?.[raw] || raw;
+/** Display name of a screen size, from its id or its English name; '' if unknown. */
+export const sizeName = (id, name = '') =>
+  SIZE_NAMES[lang]?.[id] || SIZE_NAMES[lang]?.[SIZE_IDS[name]] || SIZE_NAMES.en[id] || name;

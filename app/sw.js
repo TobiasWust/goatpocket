@@ -4,7 +4,7 @@
 //
 // Paths are relative to this file, so it works at app.goatpocket.com/ as well as under
 // /app/ (local development, self-hosting). Bump VERSION when the list of files changes.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const CACHE = `goatpocket-app-${VERSION}`;
 const SHELL = [
   './',
@@ -16,6 +16,7 @@ const SHELL = [
   'js/config.js',
   'js/demo.js',
   'js/i18n.js',
+  'js/paths.js',
   'js/period.js',
   'js/util.js',
   '../icons/icon.svg',

@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format is based on
 ### Added
 - Custom time range: the new last chip opens two date fields (from/to). The range is remembered and compared
   with the same number of days right before it.
+- Events no longer inflate the visitor numbers. GoatCounter counts every event as a visitor; for sites with events,
+  GoatPocket now leaves them out of the number, the chart and all cards (with GoatCounter's `include_paths`), lists
+  them in a new **Events** card and offers a switch to count them again.
+- Paths that share their first segment are grouped (`/blog/…`, `video/intro/…`); tapping a group lists its paths,
+  numbered ones in order.
+
+### Fixed
+- Screen sizes showed as “Unknown”: GoatCounter now sends them as ids with an empty name. Empty sizes are hidden.
 
 ### Changed
 - The app moved to its own domain, <https://app.goatpocket.com>; goatpocket.com is the website. Old app addresses

@@ -10,15 +10,22 @@ export const DEMO_SITES = [
 ];
 
 const DATA = {
+  // Pages and events, most visited first. Index + 1 is the path ID.
   pages: [
     ['/', 'Home'],
     ['/pricing', 'Pricing'],
     ['/blog/answers-in-seconds', 'Answers in seconds'],
     ['/features', 'Features'],
+    ['click/signup', 'Sign-up clicked', true],
     ['/docs/start', 'Getting started'],
-    ['signup-click', 'Sign-up clicked', true],
     ['/blog', 'Blog'],
+    ['video/intro/25', 'Intro video: 25 % watched', true],
+    ['/docs/api', 'API reference'],
+    ['/blog/why-static', 'Why static sites'],
+    ['video/intro/50', 'Intro video: 50 % watched', true],
     ['/about', 'About'],
+    ['click/newsletter', 'Newsletter sign-up', true],
+    ['video/intro/100', 'Intro video: watched to the end', true],
     ['/changelog', 'Changelog'],
     ['/contact', 'Contact'],
     ['/imprint', 'Imprint'],
@@ -118,25 +125,63 @@ export async function demoApi(path, params, base, { delay = true } = {}) {
     total += value;
   }
 
+  if (path === '/paths') {
+    return {
+      more: false,
+      paths: DATA.pages.map(([p, title, event], i) => ({ id: i + 1, path: p, title, event: !!event })),
+    };
+  }
+
+  // Visitors per path; the total is their sum, like in GoatCounter. include_paths keeps
+  // only some of them, and every other number shrinks in proportion.
+  const paths = share(DATA.pages, total, Infinity, 0.3).list.map(([[p, title, event], count]) => ({
+    path_id: DATA.pages.findIndex(([x]) => x === p) + 1,
+    path: p,
+    title,
+    event: !!event,
+    count,
+  }));
+  paths[0].count += total - paths.reduce((n, x) => n + x.count, 0); // rounding rest to the home page
+  const ids = (v) =>
+    new Set(
+      String(v || '')
+        .split(',')
+        .filter(Boolean)
+        .map(Number),
+    );
+  const included = params.include_paths ? ids(params.include_paths) : null;
+  const scoped = included ? paths.filter((x) => included.has(x.path_id)) : paths;
+  const scopedTotal = scoped.reduce((n, x) => n + x.count, 0);
+  const factor = total ? scopedTotal / total : 0;
+  const scale = (n) => Math.round(n * factor);
+
   if (path === '/stats/total') {
-    return { total, total_events: Math.round(total * 0.04), total_utc: total, stats: [...byDay.values()] };
+    let stats = [...byDay.values()];
+    let sum = total;
+    if (included) {
+      stats = stats.map((d) => {
+        const hourly = d.hourly.map(scale);
+        return { ...d, hourly, daily: hourly.reduce((n, v) => n + v, 0) };
+      });
+      sum = scopedTotal; // small groups would round down to 0 hour by hour
+    }
+    const totalEvents = scoped.filter((x) => x.event).reduce((n, x) => n + x.count, 0);
+    return { total: sum, total_events: totalEvents, total_utc: sum, stats };
   }
   if (path === '/stats/hits') {
-    const { list, more } = share(DATA.pages, total, params.limit, 0.36);
-    return {
-      more,
-      total,
-      hits: list.map(([[p, title, event], count], i) => ({ path_id: i + 1, path: p, title, event: !!event, count })),
-    };
+    const excluded = ids(params.exclude_paths);
+    const rest = scoped.filter((x) => !excluded.has(x.path_id));
+    const limit = +params.limit || 10;
+    return { more: rest.length > limit, total: scopedTotal, hits: rest.slice(0, limit) };
   }
   if (path.startsWith('/stats/hits/')) {
     return { more: false, refs: halving(DATA.toprefs.slice(0, 5), total) };
   }
 
   const [, , page, id] = path.split('/');
-  if (id) return { more: false, stats: halving(DETAILS[page] || [], total) };
+  if (id) return { more: false, stats: halving(DETAILS[page] || [], scopedTotal) };
 
-  const { list, more } = share(DATA[page] || [], total, params.limit, page === 'campaigns' ? 0.03 : 0.48);
+  const { list, more } = share(DATA[page] || [], scopedTotal, params.limit, page === 'campaigns' ? 0.03 : 0.48);
   return {
     more,
     stats: list.map(([name, count]) =>

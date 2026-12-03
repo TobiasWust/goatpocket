@@ -20,11 +20,13 @@ import {
 } from './config.js';
 import { DEMO_SITES, demoApi } from './demo.js';
 import { LANGUAGES, fmt, lang, setLanguage, sizeName, t } from './i18n.js';
+import { groupKey, indexPaths, memberLabel, sections, sortMembers } from './paths.js';
 import { buildBuckets, formatDay, parseDay, period, periodBetween } from './period.js';
 import { $, esc, flag, normalizeBase, short, storage } from './util.js';
 
 const RANGE_KEY = 'goatpocket.range';
 const CUSTOM_KEY = 'goatpocket.customRange';
+const EVENTS_KEY = 'goatpocket.events';
 const HELP_URL = 'https://github.com/TobiasWust/goatpocket/blob/main/docs/help.md';
 // Operator of this instance. Self-hosting? Point these to your own pages.
 const AUTHOR_URL = 'https://wust.dev/';
@@ -34,6 +36,13 @@ const SITE_URL = location.hostname === 'app.goatpocket.com' ? 'https://goatpocke
 const LEGAL_URL = SITE_URL + 'legal.html';
 const KOFI_URL = 'https://ko-fi.com/tobiaswust';
 const MAX_LIMIT = 100; // the API returns at most 100 rows per request
+// Leaving events out means passing the IDs of all pages in the URL; past this many the
+// URL gets too long, and events are then counted like GoatCounter does by default.
+const MAX_FILTER_IDS = 1500;
+// Paths asked for in one /paths request (each is ~150 bytes, without statistics).
+const MAX_PATHS = 5000;
+// The events card asks for one total per kind of event; with more kinds it lists paths.
+const MAX_EVENT_GROUPS = 12;
 
 const RANGES = [
   { id: 'today', days: 1 },
@@ -46,6 +55,7 @@ const RANGES = [
 // Dashboard cards, in display order. `detail`: rows can be tapped for a breakdown.
 const SECTIONS = [
   { id: 'pages', wide: true, limit: 8, detail: true },
+  { id: 'events', wide: true, limit: 8, detail: true, optional: true },
   { id: 'toprefs', limit: 6, detail: true, blank: 'name.direct' },
   { id: 'locations', limit: 6, detail: true },
   { id: 'browsers', limit: 6, detail: true },
@@ -66,6 +76,8 @@ const state = {
   range: storage.get(RANGE_KEY) || '7',
   // Freely picked range: { from, to } as "YYYY-MM-DD" (local days).
   custom: storage.getJSON(CUSTOM_KEY),
+  // Count events as visitors (GoatCounter's default) or only page views (ours).
+  withEvents: storage.get(EVENTS_KEY) === 'all',
   // Bumped whenever the dashboard reloads; responses for an older generation are dropped.
   gen: 0,
   limits: {},
@@ -122,6 +134,84 @@ function prevRangeLabel(range) {
 }
 const api = (path, params = {}, base = currentBase()) => client.get(path, params, base);
 const num = (n) => fmt().number.format(n);
+
+/**
+ * Every path of a site with its event flag, or null if unavailable. One request: the
+ * `after` pagination of /paths filters by ID while the list is sorted by name, so
+ * following it loses paths. A site with more paths than this is not filtered at all.
+ */
+async function sitePaths(base = currentBase()) {
+  try {
+    const r = await api('/paths', { limit: MAX_PATHS }, base);
+    return { ...indexPaths(r.paths || []), complete: !r.more };
+  } catch {
+    return null; // older GoatCounter versions: behave as before
+  }
+}
+
+/** include_paths for a list of path IDs; "0" matches nothing (IDs start at 1). */
+const includeIds = (ids) => ({ include_paths: ids.length ? ids.join(',') : '0' });
+
+/**
+ * How the current site's events are handled. `filter` is added to every stats call when
+ * events are left out; `canFilter` is false if the site has too many pages for that.
+ */
+async function eventScope(base = currentBase()) {
+  const info = await sitePaths(base);
+  const hasEvents = !!info?.events.length;
+  const canFilter = hasEvents && info.complete && info.pageIds.length <= MAX_FILTER_IDS;
+  const filter = canFilter && !state.withEvents ? includeIds(info.pageIds) : null;
+  return { info, hasEvents, canFilter, filter };
+}
+
+/** Visitors of a /stats/total response, without events if they are left out. */
+const visitorsOf = (r, scope) => (r ? (r.total || 0) - (scope.filter ? r.total_events || 0 : 0) : null);
+
+/**
+ * Merge rows whose paths share their first segment into one group row ("/blog" for
+ * "/blog/a" and "/blog/b"). Group totals come from /stats/total for exactly the group's
+ * paths, so they include members that are not in the loaded rows.
+ */
+async function withGroups(rows, groups, p) {
+  const out = [];
+  const seen = new Set();
+  for (const x of rows) {
+    const key = groupKey(x.path) ?? `#${x.path_id}`;
+    const members = groups.get(key);
+    if (!members || members.length < 2) out.push(x);
+    else if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ group: true, path: key, members, event: !!x.event, count: x.count });
+    }
+  }
+  await Promise.all(
+    out
+      .filter((x) => x.group)
+      .map(async (g) => {
+        g.count = (await api('/stats/total', { ...p.q, ...includeIds(g.members.map((m) => m.id)) })).total || 0;
+      }),
+  );
+  return out.filter((x) => x.count > 0).sort((a, b) => b.count - a.count);
+}
+
+/** Events card: one row per kind of event (first path segment), with its total. */
+async function eventRows(info, p, limit) {
+  const groups = [...info.eventGroups.values()];
+  if (groups.length > MAX_EVENT_GROUPS) {
+    const r = await api('/stats/hits', { ...p.q, limit, ...includeIds(info.eventIds) });
+    return { items: await withGroups(r.hits || [], info.eventGroups, p), more: r.more };
+  }
+  const rows = await Promise.all(
+    groups.map(async (members) => {
+      const count = (await api('/stats/total', { ...p.q, ...includeIds(members.map((m) => m.id)) })).total || 0;
+      return members.length > 1
+        ? { group: true, path: groupKey(members[0].path), members, event: true, count }
+        : { ...members[0], path_id: members[0].id, event: true, count };
+    }),
+  );
+  const items = rows.filter((x) => x.count > 0).sort((a, b) => b.count - a.count);
+  return { items: items.slice(0, limit), more: items.length > limit };
+}
 
 function siteName() {
   const base = currentBase();
@@ -226,7 +316,7 @@ ${chipsHtml()}</nav>
     <section class="card hero" id="hero" aria-live="polite"></section>
     <div class="grid">
       ${SECTIONS.map(
-        (s) => `<section class="card${s.wide ? ' wide' : ''}" id="sec-${s.id}">
+        (s) => `<section class="card${s.wide ? ' wide' : ''}" id="sec-${s.id}"${s.optional ? ' hidden' : ''}>
           <h3>${t(`section.${s.id}`)}</h3><div class="body">${SKELETON}</div></section>`,
       ).join('')}
     </div>
@@ -360,9 +450,16 @@ const bucketAxis = (b) => (b.mode === 'hour' ? t('chart.hourAxis', { hour: b.key
 
 async function loadHero(gen, range, p) {
   const hero = $('#hero');
-  let cur, prev;
+  let cur, prev, scope, stats;
   try {
-    [cur, prev] = await Promise.all([api('/stats/total', p.q), api('/stats/total', p.prevQ).catch(() => null)]);
+    [cur, prev, scope] = await Promise.all([
+      api('/stats/total', p.q),
+      api('/stats/total', p.prevQ).catch(() => null),
+      eventScope(),
+    ]);
+    // Without events the chart needs its own numbers; the totals can simply subtract them.
+    stats =
+      scope.filter && cur.total_events ? (await api('/stats/total', { ...p.q, ...scope.filter })).stats : cur.stats;
   } catch (e) {
     if (gen !== state.gen || handleAuthError(e)) return;
     hero.innerHTML = `<div class="hero-label">${t('dash.visitors')}</div><p class="err">${esc(e.message)}</p>`;
@@ -370,32 +467,46 @@ async function loadHero(gen, range, p) {
   }
   if (gen !== state.gen) return;
 
-  const total = cur.total || 0;
-  const buckets = buildBuckets(cur.stats, p);
+  const total = visitorsOf(cur, scope);
+  const prevTotal = visitorsOf(prev, scope);
+  const buckets = buildBuckets(stats, p);
   const max = Math.max(1, ...buckets.map((b) => b.value));
 
   let delta = '';
-  if (prev?.total > 0) {
-    const pct = Math.round(((total - prev.total) / prev.total) * 100);
+  if (prevTotal > 0) {
+    const pct = Math.round(((total - prevTotal) / prevTotal) * 100);
     const [cls, sign] = pct > 0 ? ['up', '▲'] : pct < 0 ? ['down', '▼'] : ['flat', '='];
     delta = `<span class="delta ${cls}">${sign} ${num(Math.abs(pct))} %</span>`;
   }
   const baseLabel = t('dash.visitorsIn', { range: rangeLabel(range) });
   const baseSub =
-    prev?.total > 0
-      ? esc(t('dash.previous', { count: num(prev.total), prev: prevRangeLabel(range) }))
-      : cur.total_events
-        ? esc(t('dash.events', { count: num(cur.total_events) }))
-        : '&nbsp;';
+    prevTotal > 0 ? esc(t('dash.previous', { count: num(prevTotal), prev: prevRangeLabel(range) })) : '&nbsp;';
+
+  // Sites with events get a switch; without one (too many pages to filter) a note.
+  const events = cur.total_events || 0;
+  let eventsHtml = '';
+  if (scope.canFilter) {
+    eventsHtml = `<label class="ev-switch"><input type="checkbox" role="switch" id="with-events"${state.withEvents ? ' checked' : ''}>
+      <span>${esc(t('dash.countEvents', { count: num(events) }))}</span></label>`;
+  } else if (events) {
+    eventsHtml = `<div class="hero-sub">${esc(t('dash.events', { count: num(events) }))}</div>`;
+  }
 
   hero.innerHTML = `
     <div class="hero-label">${esc(baseLabel)}</div>
     <div class="hero-row"><div class="hero-num">${num(total)}</div>${delta}</div>
     <div class="hero-sub">${baseSub}</div>
+    ${eventsHtml}
     <div class="chart" role="img" tabindex="0" aria-label="${esc(t('dash.chart'))}">
       ${buckets.map((b) => `<div class="bar${b.value ? '' : ' zero'}" style="--h:${(b.value / max) * 100}%"><i></i></div>`).join('')}
     </div>
     <div class="axis"><span>${esc(buckets[0] ? bucketAxis(buckets[0]) : '')}</span><span>${esc(buckets.at(-1) ? bucketAxis(buckets.at(-1)) : '')}</span></div>`;
+
+  $('#with-events', hero)?.addEventListener('change', (ev) => {
+    state.withEvents = ev.target.checked;
+    storage.set(EVENTS_KEY, state.withEvents ? 'all' : 'pages');
+    load();
+  });
 
   // Sliding a finger (or the mouse, or arrow keys) over the chart shows single bars.
   const chart = $('.chart', hero);
@@ -456,9 +567,9 @@ async function loadHero(gen, range, p) {
 }
 
 function displayName(sec, item) {
-  const raw = String(item.name ?? item.path ?? '').trim();
+  let raw = String(item.name ?? item.path ?? '').trim();
+  if (sec.id === 'sizes') raw = sizeName(item.id, raw);
   if (!raw || raw === '(unknown)') return t(sec.blank || 'name.unknown');
-  if (sec.id === 'sizes') return sizeName(raw);
   if (sec.id === 'locations') {
     const f = flag(item.id);
     return f ? `${f} ${raw}` : raw;
@@ -466,35 +577,52 @@ function displayName(sec, item) {
   return raw;
 }
 
-function rowsHtml(sec, items, { clickable, total }) {
+// Cards whose rows are paths (pages and events), not breakdowns like browsers.
+const isPathList = (sec) => sec.id === 'pages' || sec.id === 'events' || sec.id === 'members';
+
+function rowsHtml(sec, items, { clickable, total, start = 0 }) {
   const max = Math.max(1, ...items.map((x) => x.count));
   const rows = items.map((x, i) => {
-    const sub = sec.id === 'pages' && x.title && x.title !== x.path ? `<small>${esc(x.title)}</small>` : '';
-    const tag = x.event ? `<span class="tag">${t('dash.event')}</span>` : '';
+    const title = x.group ? t('dash.paths', { count: num(x.members.length) }) : x.title;
+    const sub = isPathList(sec) && title && title !== x.path ? `<small>${esc(title)}</small>` : '';
+    const tag = x.event && sec.id === 'pages' ? `<span class="tag">${t('dash.event')}</span>` : '';
     const pct = total > 0 ? `<span class="pct">${Math.round((x.count / total) * 100)} %</span>` : '';
     const inner = `<span class="name"><b>${esc(displayName(sec, x))}${tag}</b>${sub}</span><span class="val">${num(x.count)}</span>${pct}`;
     const width = `--w:${(x.count / max) * 100}%`;
-    const canOpen = clickable && (sec.id === 'pages' ? x.path_id != null : !!x.id);
+    const canOpen = clickable && (x.group || (isPathList(sec) ? x.path_id != null : !!x.id));
     return canOpen
-      ? `<li><button class="row" style="${width}" data-sec="${sec.id}" data-i="${i}">${inner}<span class="chev" aria-hidden="true">›</span></button></li>`
+      ? `<li><button class="row" style="${width}" data-sec="${sec.id}" data-i="${start + i}">${inner}<span class="chev" aria-hidden="true">›</span></button></li>`
       : `<li><div class="row" style="${width}">${inner}</div></li>`;
   });
   return `<ul class="list">${rows.join('')}</ul>`;
 }
 
 async function loadSection(gen, sec, p) {
-  const body = $(`#sec-${sec.id} .body`);
+  const card = $(`#sec-${sec.id}`);
+  const body = $('.body', card);
   const limit = state.limits[sec.id] || sec.limit;
-  let items, more, total;
+  let items, more, total, scope;
   try {
     // The total for the percentages comes from the hero's (cached) request.
-    total = (await api('/stats/total', p.q).catch(() => null))?.total || 0;
-    if (sec.id === 'pages') {
-      const r = await api('/stats/hits', { ...p.q, limit });
+    const [totals, sc] = await Promise.all([api('/stats/total', p.q).catch(() => null), eventScope()]);
+    scope = sc;
+    if (sec.id === 'events') {
+      card.hidden = !scope.hasEvents;
+      if (!scope.hasEvents) return;
+      total = totals?.total_events || 0;
+      ({ items, more } = await eventRows(scope.info, p, limit));
+    } else if (sec.id === 'pages') {
+      total = visitorsOf(totals, scope) || 0;
+      // Events have their own card, so this one lists pages only.
+      const only = scope.canFilter ? includeIds(scope.info.pageIds) : {};
+      const r = await api('/stats/hits', { ...p.q, limit, ...only });
       [items, more] = [r.hits || [], r.more];
+      if (scope.info) items = await withGroups(items, scope.info.pageGroups, p);
     } else {
-      const r = await api(`/stats/${sec.id}`, { ...p.q, limit });
-      [items, more] = [r.stats || [], r.more];
+      total = visitorsOf(totals, scope) || 0;
+      const r = await api(`/stats/${sec.id}`, { ...p.q, limit, ...scope.filter });
+      // Sizes come as a fixed list that includes empty buckets.
+      [items, more] = [(r.stats || []).filter((x) => x.count > 0), r.more];
     }
   } catch (e) {
     if (gen !== state.gen || handleAuthError(e)) return;
@@ -503,7 +631,7 @@ async function loadSection(gen, sec, p) {
   }
   if (gen !== state.gen) return;
 
-  state.sectionItems[sec.id] = { items, p };
+  state.sectionItems[sec.id] = { items, p, filter: scope.filter };
   if (!items.length) {
     body.innerHTML = `<p class="empty">${t('dash.noData')}</p>`;
     return;
@@ -526,8 +654,10 @@ function onGridClick(ev) {
   const row = ev.target.closest('button.row');
   if (!row) return;
   const sec = SECTIONS.find((s) => s.id === row.dataset.sec);
-  const { items, p } = state.sectionItems[sec.id];
-  openDetail(sec, items[+row.dataset.i], p);
+  const { items, p, filter } = state.sectionItems[sec.id];
+  const item = items[+row.dataset.i];
+  if (item.group) openGroup(item, p);
+  else openDetail(sec, item, p, filter);
 }
 
 /* ---------------------------------------------------------------- Sites */
@@ -608,8 +738,9 @@ function openSites() {
   };
 
   const totals = state.sites.map((s) =>
+    // Subtracting is exact (GoatCounter's total is pages + events) and needs no path list.
     api('/stats/total', p.q, s.base).then(
-      (r) => r.total || 0,
+      (r) => (r.total || 0) - (state.withEvents ? 0 : r.total_events || 0),
       () => null,
     ),
   );
@@ -670,20 +801,51 @@ function closeSheet() {
   if (sheet.open) sheet.close();
 }
 
-async function openDetail(sec, item, p) {
-  const isPage = sec.id === 'pages';
+async function openDetail(sec, item, p, filter) {
+  const isPage = isPathList(sec);
   const token = openSheet(t(isPage ? 'detail.pageKicker' : `section.${sec.id}`), displayName(sec, item), SKELETON);
   const body = $('#sheet-body');
   try {
     const r = isPage
       ? await api(`/stats/hits/${item.path_id}`, { ...p.q, limit: 30 })
-      : await api(`/stats/${sec.id}/${encodeURIComponent(item.id)}`, { ...p.q, limit: 30 });
+      : await api(`/stats/${sec.id}/${encodeURIComponent(item.id)}`, { ...p.q, limit: 30, ...filter });
     if (!isSheetCurrent(token)) return;
     const items = r.refs || r.stats || [];
     const sub = { id: 'detail', blank: isPage ? 'name.direct' : 'name.unknown' };
     body.innerHTML = items.length
       ? rowsHtml(sub, items, { clickable: false, total: item.count })
       : `<p class="empty">${t('detail.empty')}</p>`;
+  } catch (e) {
+    if (isSheetCurrent(token)) body.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+/** Sheet with the paths of a group; numbered paths in order, with headings by sub-path. */
+async function openGroup(group, p) {
+  const kicker = t(group.event ? 'detail.eventsKicker' : 'detail.groupKicker');
+  const token = openSheet(kicker, group.path, SKELETON);
+  const body = $('#sheet-body');
+  try {
+    const ids = group.members.map((m) => m.id);
+    const r = await api('/stats/hits', { ...p.q, limit: MAX_LIMIT, ...includeIds(ids) });
+    if (!isSheetCurrent(token)) return;
+    const parts = sections(sortMembers(r.hits || []));
+    const sectioned = parts.length > 1;
+    const sec = { id: 'members' };
+    const items = [];
+    const html = parts.map(({ heading, items: list }) => {
+      const rows = list.map((x) => ({ ...x, name: memberLabel(x.path, sectioned) }));
+      const out =
+        (heading ? `<h4 class="list-head">${esc(heading)}</h4>` : '') +
+        rowsHtml(sec, rows, { clickable: !group.event, total: group.count, start: items.length });
+      items.push(...rows);
+      return out;
+    });
+    body.innerHTML = items.length ? html.join('') : `<p class="empty">${t('detail.empty')}</p>`;
+    body.onclick = (ev) => {
+      const row = ev.target.closest('button.row');
+      if (row) openDetail(sec, items[+row.dataset.i], p);
+    };
   } catch (e) {
     if (isSheetCurrent(token)) body.innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }

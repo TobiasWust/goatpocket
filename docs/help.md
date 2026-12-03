@@ -48,6 +48,13 @@ Want to look around first? Tap **Try the demo first** – it uses made-up number
   with a mouse, or focus it and use the arrow keys – to see a single bar. Tap outside the chart to go back.
 - **Cards** – pages, referrers, locations, browsers, systems, sizes, languages and campaigns. The shaded bar and the
   percentage show each row's share of all visitors. **Show more** loads more rows (up to 100).
+- **Events** – GoatCounter counts [events](https://www.goatcounter.com/help/events) as visitors, too. If your site
+  sends events, GoatPocket leaves them out of the visitor number, the chart and every card, and lists them in their
+  own **Events** card. The switch below the number counts them again, like GoatCounter's own dashboard does. (Sites
+  with more than 1,500 pages or 5,000 paths always count events, because the list no longer fits into a request.)
+- **Groups** – paths that start with the same segment are combined into one row: `/blog`, `/blog/hello` and
+  `/blog/world` become `/blog`; events like `video/intro/25` and `video/intro/50` become `video`. Tap a group to see
+  its paths, numbered ones in order (1 → 3 → 10, d0 → d7, 1.0.1 → 1.0.2) and long ones under a heading per sub-path.
 - **Details** – rows with a › can be tapped: a page shows where its visitors came from, a browser or system shows the
   versions, a location shows regions, a referrer shows the exact URLs.
 - **Refresh** (↻) – reloads everything and bypasses the cache.
